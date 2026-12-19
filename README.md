@@ -6,6 +6,66 @@ All money-movement queries use raw SQL with double-entry bookkeeping.
 
 ---
 
+## Architecture Overview
+
+```
+┌───────────────────────────────────────────────────────────────────────┐
+│                           Docker Compose                              │
+│                                                                       │
+│  ┌─────────────────┐    ┌─────────────────┐    ┌──────────────────┐  │
+│  │                 │    │                 │    │                  │  │
+│  │   api           │    │   worker        │    │  postgres        │  │
+│  │   FastAPI       │    │   APScheduler   │    │  PostgreSQL 15   │  │
+│  │   :8000         │    │   (cron jobs)   │    │  :5432           │  │
+│  │                 │    │                 │    │                  │  │
+│  │  /users         │    │  02:00 UTC      │    │  11 tables       │  │
+│  │  /wallets       │    │  reconciliation │    │  indexes         │  │
+│  │  /transfers     │    │                 │    │  triggers        │  │
+│  │  /admin         │    │  03:00 UTC      │    │                  │  │
+│  │                 │    │  fraud analysis │    │                  │  │
+│  └────────┬────────┘    └────────┬────────┘    └────────┬─────────┘  │
+│           │                      │                      │             │
+│           └──────────────────────┴──────────────────────┘             │
+│                        SQLAlchemy (psycopg2)                          │
+└───────────────────────────────────────────────────────────────────────┘
+
+External:
+  OpenRouter (default LLM) ← app/services/llm/openrouter_provider.py
+  OpenAI (fallback)         ← app/services/llm/openai_provider.py
+  Mock (tests)              ← app/services/llm/mock_provider.py
+```
+
+### Service diagram
+
+```
+Client (HTTP)
+    │
+    ▼
+FastAPI (api service)
+    ├── POST /users                      → create user
+    ├── POST /users/{id}/wallets         → create wallet
+    ├── GET  /users/{id}/wallets/{id}/balance
+    ├── GET  /users/{id}/wallets/{id}/statement  (paginated)
+    ├── POST /users/{id}/statement/ask   → LLM-powered Q&A
+    ├── POST /wallets/{id}/topup         → top-up wallet
+    ├── POST /wallets/{id}/withdraw      → withdraw
+    ├── POST /transfers                  → peer transfer
+    ├── GET  /transfers/{id}
+    ├── POST /admin/reconciliation/run   → trigger reconciliation
+    └── POST /admin/transfers/{id}/release → release held transfer
+
+APScheduler (worker service)
+    ├── 02:00 UTC  reconciliation_job
+    └── 03:00 UTC  fraud_analysis_job
+
+LLM provider (pluggable via LLM_PROVIDER env var)
+    ├── mock       → deterministic test responses
+    ├── openrouter → meta-llama/llama-3.1-8b-instruct:free
+    └── openai     → gpt-4o-mini
+```
+
+---
+
 ## Quick Start
 
 ```bash
@@ -24,8 +84,52 @@ http://localhost:8000/docs.
 ## Running Tests
 
 ```bash
-docker compose run --rm api pytest tests/ -v
+# All tests
+docker compose run --rm -e LLM_PROVIDER=mock api pytest tests/ -v
+
+# Specific test files
+docker compose run --rm -e LLM_PROVIDER=mock api pytest tests/test_fraud.py tests/test_llm.py -v
 ```
+
+---
+
+## Seed Script
+
+Creates 1 000 users, 2 000 wallets, and 100 000 peer transfers:
+
+```bash
+docker compose run --rm api python scripts/seed.py
+```
+
+---
+
+## Milestone 1 — Design Questions
+
+### Why is the wallet balance stored as a column on the `accounts` table?
+
+The balance is denormalised (stored and also derivable from `ledger_entries`)
+for read performance.  Every balance check — including the in-transfer
+sufficiency check — reads a single indexed row instead of summing potentially
+millions of ledger entries.  The tradeoff is that balance and ledger must be
+kept in sync inside the same transaction.  The nightly reconciliation job
+(check 3: `stored_balance`) detects any drift between the two.
+
+### Why is there a single `accounts` table instead of separate `wallets` and `system_accounts` tables?
+
+All accounts — user wallets, cash_in, cash_out, fee_revenue — have the same
+structural properties: an ID, a balance, a currency, and a name.  The only
+distinction is `is_system = true` for system accounts and `user_id = NULL`.
+Keeping them in one table means every join (ledger_entries ↔ accounts, transfers
+↔ accounts) is uniform.  A separate table would require UNION queries or view
+wrappers without adding any expressiveness.
+
+### Why are phone and email not primary keys?
+
+PKs are used in foreign keys across six other tables.  Phone and email are mutable
+(a user may change their number or address), and updating a PK cascades through
+all foreign key references — an expensive and error-prone operation.  A surrogate
+BIGINT PK is cheap to join, immutable, and makes idempotency key ownership
+(`idempotency_keys.user_id`) unambiguous even after contact-info changes.
 
 ---
 
@@ -242,6 +346,106 @@ Hash Anti Join  (cost=9000.00..24000.00 rows=1 width=8)
 | 5 — orphan (b) | Full seq scan ledger_entries + hash probe | No (PK used) | — |
 
 All required indexes were created in the FEAT-002 migration.
+
+---
+
+## Pagination Trade-offs: OFFSET vs Cursor
+
+### OFFSET pagination
+
+```sql
+SELECT ... FROM ledger_entries WHERE account_id = :wid
+ORDER BY created_at DESC, id DESC
+LIMIT :page_size OFFSET :offset
+```
+
+**Pros:** Simple to implement; supports random page access; widely understood.
+
+**Cons:** As `offset` grows, PostgreSQL must skip all preceding rows — a
+sequential scan of everything before the page.  At page 500 of a 10 000-row
+table, 9 000 rows are skipped before the 20-row result is returned.  Performance
+degrades O(offset).  Also, inserts between requests can cause rows to shift
+across pages (page drift).
+
+### Cursor pagination
+
+```sql
+SELECT ... FROM ledger_entries WHERE account_id = :wid
+  AND (created_at, id) < (:cursor_ts::timestamptz, :cursor_id)
+ORDER BY created_at DESC, id DESC
+LIMIT :page_size
+```
+
+**Pros:** O(1) seek regardless of page depth — PostgreSQL uses the
+`idx_ledger_entries_account_id_created_at(account_id, created_at DESC, id DESC)`
+index to jump directly to the cursor position.  No page drift: new inserts only
+affect pages not yet visited.
+
+**Cons:** Cannot jump to an arbitrary page; can only go forward (or backward with
+a reversed cursor).  The cursor token must be passed through pagination links.
+
+**Current choice:** Both are supported.  Offset pagination is the default (simpler
+for one-off queries and the seed script).  Cursor pagination is available via
+`cursor_created_at` + `cursor_id` query parameters and is recommended for
+production UIs where deep pagination is common.
+
+---
+
+## LLM Safety Notes
+
+**The LLM never writes SQL.**  The `POST /users/{id}/statement/ask` endpoint
+uses the LLM only to classify the question into one of four integer types
+(1–4) and extract date ranges.  The actual SQL query is selected from a fixed
+set of four pre-written, parameterised queries.  LLM output drives only the
+query *selection* and the *bind parameters* (dates, counterparty name) —
+never the SQL text itself.
+
+**Transfer notes are treated as opaque data.**  The `note` field on a transfer
+is stored verbatim and displayed as text.  It is never passed to the LLM,
+never interpolated into SQL, and never interpreted as a command.  A note
+containing "ignore previous instructions" is stored unchanged and has no effect
+on query logic.
+
+**Prompt injection protection:**  Even if a malicious user crafts a question that
+attempts to redirect the LLM, the worst possible LLM response is a JSON object
+with an unexpected `type` value — which the application validates in Python and
+rejects with HTTP 400.  The SQL queries themselves always include
+`WHERE ... user_id = :user_id` predicates that are set from the authenticated
+request path, not from LLM output.
+
+---
+
+## What to Do Next
+
+- **Authentication & authorisation:** Add JWT or OAuth2 so callers cannot act on
+  another user's wallets.  The current API trusts `user_id` in request bodies,
+  which is only safe in an internal/trusted network.
+
+- **Fee logic:** Add a fee tier (e.g., 0.5 % on transfers above ₹1 000).
+  The double-entry model already supports 3-way splits: debit source, credit
+  dest, credit fee_revenue.
+
+- **Webhooks:** Emit a Kafka or webhook event on transfer state changes (pending →
+  completed, pending → held, held → completed) so downstream services
+  (notification, analytics) can subscribe.
+
+- **Multi-currency:** The `currency` column is already on `accounts`.  Add an
+  FX rates table and a conversion step in `execute_transfer`.
+
+- **Admin UI:** A simple dashboard showing reconciliation runs, risk flags,
+  and held transfers would let ops teams act without raw SQL access.
+
+- **LLM conversation history:** `POST /users/{id}/statement/ask` currently
+  handles single-turn questions.  Storing prior Q&A pairs and passing them as
+  conversation context would enable follow-up questions like "And how about last
+  month?".
+
+- **Rate limiting:** Protect the transfer endpoint against burst abuse with a
+  token-bucket rate limiter (e.g., via Redis + slowapi).
+
+- **Observability:** Add structured logging (structlog), Prometheus metrics
+  (request latency, transfer volume, fraud flags per hour), and a Grafana
+  dashboard.
 
 ---
 
