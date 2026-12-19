@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "feat",
   "description": "Milestones 2 & 3: transfer service with row-locks and double-entry ledger, all API endpoints, idempotency enforcement, error handling, pagination, isolation-level docs, stampede test, and idempotency tests. Depends on FEAT-002.",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "Implement app/services/idempotency.py with two functions: (1) check_or_create_key(conn, user_id, key, request_hash) -> (existing_row | None) — attempts INSERT INTO idempotency_keys returning the row; on UniqueViolation catches the exception and SELECTs the existing row; (2) save_response(conn, key_id, response_code, response_body) — UPDATE idempotency_keys SET status='completed', response_code=:code, response_body=:body WHERE id=:id. Document clearly that check_or_create_key must be called as the FIRST statement in the transfer transaction.",
     "Implement app/services/transfer.py with a single execute_transfer(conn, source_account_id, dest_account_id, amount, transfer_type, note, idempotency_key_id) function. The function body must contain inline comments labelling each step: -- STEP 1: lock both account rows in ascending id order to prevent deadlocks, then the SELECT ... FROM accounts WHERE id IN (:src, :dst) ORDER BY id FOR UPDATE query; -- STEP 2: re-read balances and reject if source has insufficient funds (raise HTTPException 422); -- STEP 3: INSERT INTO transfers ...; -- STEP 4: INSERT two ledger_entries (debit on source, credit on destination), assert amounts balance; -- STEP 5: UPDATE accounts SET balance = balance - :amount WHERE id = :source; UPDATE accounts SET balance = balance + :amount WHERE id = :dest. For top-up: source is cash_in system account, destination is user wallet. For withdrawal: source is user wallet, destination is cash_out system account. System account balances may go negative (no check needed). Never use ORM for these queries — raw SQL via conn.execute(text(...)) only.",
@@ -32,5 +32,5 @@
     "docker compose down"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "idempotency.py: psycopg2 wraps UniqueViolation inside SQLAlchemy IntegrityError; a bare except on UniqueViolation would not fire. Fixed by catching IntegrityError and checking exc.orig isinstance check. After the rollback inside check_or_create_key, the calling transaction must re-begin (get_db() SessionLocal handles this automatically). The RequestValidationError handler in main.py inspects error locations: loc[0]=='header' maps to HTTP 400 (missing Idempotency-Key); other validation errors stay 422. The stampede test asserts ledger balance per wallet rather than globally (top-up credit + N debit + N credit entries all from the wallet's perspective). pytest.ini asyncio_mode=auto added so @pytest.mark.asyncio works without explicit mark on every test. All 4 tests pass in 5.15s: test_same_key_5_serial, test_same_key_10_parallel, test_same_key_different_amount, test_stampede (20-run loop with 100 concurrent withdrawals each)."
 }
