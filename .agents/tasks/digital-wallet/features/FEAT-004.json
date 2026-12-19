@@ -2,7 +2,7 @@
   "id": "FEAT-004",
   "type": "feat",
   "description": "Milestone 4: Nightly reconciliation job — 5 SQL checks in REPEATABLE READ, job_locks NOWAIT, reconciliation_runs/issues tables, APScheduler scheduling, manual trigger endpoint, and acceptance test. Depends on FEAT-003.",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "Implement app/services/reconciliation.py with a run_reconciliation(conn) function. It must: (1) acquire the job lock with SELECT * FROM job_locks WHERE job_name = 'reconciliation_job' FOR UPDATE NOWAIT — if lock acquisition fails, return immediately with status='skipped'; (2) set transaction isolation to REPEATABLE READ at the start (SET TRANSACTION ISOLATION LEVEL REPEATABLE READ); (3) INSERT a row into reconciliation_runs with status='running' and started_at=now(), capture the run_id; (4) run all 5 checks collecting issues; (5) UPDATE reconciliation_runs SET ended_at=now(), status='completed', total_issues=count WHERE id=:run_id; (6) return the run_id and issue count. Write each check as a named sub-function to keep the code readable.",
     "Check 1 — global balance (check_name='global_balance'): SELECT SUM(CASE WHEN entry_type='debit' THEN amount ELSE 0 END) - SUM(CASE WHEN entry_type='credit' THEN amount ELSE 0 END) AS diff FROM ledger_entries. If diff != 0, insert one reconciliation_issues row with expected_value='0', actual_value=str(diff).",
@@ -29,5 +29,5 @@
     "docker compose down"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "SQLAlchemy psycopg2 dialect starts an implicit BEGIN before the first statement on a Session, so SET TRANSACTION ISOLATION LEVEL cannot be called after any query. Fixed by having run_reconciliation open its own engine.connect().execution_options(isolation_level='REPEATABLE READ') connection instead of accepting a session from get_db(). The admin router and APScheduler job call run_reconciliation() with no arguments. The NOWAIT lock failure comes through as SQLAlchemy OperationalError (wrapping psycopg2 LockNotAvailable / pgcode 55P03); caught correctly. For the reconciliation test: transfer_balance and global_balance always co-fire for a single unbalanced transfer (a per-transfer ledger imbalance is by definition a global imbalance), so a single corruption that changes one entry fires 2 issues not 1. To produce exactly 3 issues the test uses corruptions that only touch the accounts.balance column (stored_balance check) or add orphan transfers (orphan check), which don't affect the global debit/credit sums. The test uses TRUNCATE ... RESTART IDENTITY CASCADE at the start to clear state from prior runs (idempotency and stampede tests leave data that would cause spurious issues). System accounts are re-seeded after the TRUNCATE. All 5 tests pass: test_same_key_5_serial, test_same_key_10_parallel, test_same_key_different_amount, test_reconciliation_finds_exactly_3_issues, test_stampede. Verification: docker compose run --rm api pytest tests/ -v — 5 passed in 10.57s."
 }

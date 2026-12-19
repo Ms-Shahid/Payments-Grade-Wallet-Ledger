@@ -1,28 +1,37 @@
 """
-Admin endpoints — reconciliation and manual transfer release.
+Admin endpoints — reconciliation trigger and manual transfer release.
 
-Both endpoints are stubs; full logic is implemented in FEAT-004 and FEAT-005.
+POST /admin/reconciliation/run  — implemented in FEAT-004
+POST /admin/transfers/{id}/release — stub (FEAT-005)
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 
 from app.database import get_db
+from app.services.reconciliation import run_reconciliation
 
 router = APIRouter()
 
 
 # ---------------------------------------------------------------------------
-# POST /admin/reconciliation/run  (stub — full logic in FEAT-004)
+# POST /admin/reconciliation/run
 # ---------------------------------------------------------------------------
 
-@router.post("/reconciliation/run", status_code=202)
-def run_reconciliation(db=Depends(get_db)):
+@router.post("/reconciliation/run", status_code=200)
+def trigger_reconciliation():
     """
-    Trigger a reconciliation run.
-    Full implementation in FEAT-004; this stub acknowledges the request.
+    Synchronously run a full reconciliation pass in a REPEATABLE READ
+    transaction and return the summary.
+
+    run_reconciliation manages its own DB connection; no session dependency
+    is needed here.
+
+    Returns:
+        {run_id, total_issues, status}
     """
-    return {"status": "accepted", "message": "Reconciliation run enqueued (stub)"}
+    result = run_reconciliation()
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -40,6 +49,9 @@ def release_transfer(transfer_id: int, db=Depends(get_db)):
         {"tid": transfer_id},
     ).fetchone()
     if row is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Transfer not found")
-    return {"transfer_id": row[0], "status": row[1], "message": "Release stub — not yet implemented"}
+    return {
+        "transfer_id": row[0],
+        "status": row[1],
+        "message": "Release stub — not yet implemented",
+    }
