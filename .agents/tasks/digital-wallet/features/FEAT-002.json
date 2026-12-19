@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Milestone 1: Database schema (11 tables), Alembic migrations, system account seed, and docs/schema.md. Depends on FEAT-001. This feature establishes every table, constraint, trigger, and index the rest of the application uses.",
+  "status": "pending",
+  "steps": [
+    "Define all 11 SQLAlchemy Table objects in app/models/tables.py using MetaData(). Tables: users (id BIGINT PK, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, phone TEXT UNIQUE NOT NULL, kyc_status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now()); accounts (id BIGINT PK, user_id BIGINT FK users.id NULLABLE — NULL for system accounts, account_type TEXT NOT NULL, name TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'INR', balance BIGINT NOT NULL DEFAULT 0, is_system BOOL NOT NULL DEFAULT false, created_at TIMESTAMPTZ DEFAULT now(), CHECK balance >= 0 WHERE NOT is_system); transfers (id BIGINT PK, source_account_id BIGINT FK accounts.id NOT NULL, destination_account_id BIGINT FK accounts.id NOT NULL, amount BIGINT NOT NULL CHECK > 0, transfer_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', note TEXT, idempotency_key_id BIGINT FK idempotency_keys.id, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now()); ledger_entries (id BIGINT PK, transfer_id BIGINT FK transfers.id NOT NULL, account_id BIGINT FK accounts.id NOT NULL, entry_type TEXT NOT NULL CHECK IN ('debit','credit'), amount BIGINT NOT NULL CHECK > 0, created_at TIMESTAMPTZ DEFAULT now()); idempotency_keys (id BIGINT PK, user_id BIGINT FK users.id NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'processing', response_code INT, response_body JSONB, created_at TIMESTAMPTZ DEFAULT now(), UNIQUE (user_id, key)); audit_logs (id BIGINT PK, transfer_id BIGINT FK transfers.id NOT NULL, changed_by TEXT NOT NULL, old_status TEXT, new_status TEXT NOT NULL, changed_at TIMESTAMPTZ DEFAULT now()); risk_rules (id BIGINT PK, name TEXT NOT NULL, rule_type TEXT NOT NULL, threshold_amount BIGINT, threshold_count INT, window_minutes INT, action TEXT NOT NULL CHECK IN ('hold','flag'), is_active BOOL NOT NULL DEFAULT true, created_at TIMESTAMPTZ DEFAULT now()); risk_flags (id BIGINT PK, transfer_id BIGINT FK transfers.id NOT NULL, rule_id BIGINT FK risk_rules.id NOT NULL, llm_explanation TEXT, llm_label TEXT, flagged_at TIMESTAMPTZ DEFAULT now()); job_locks (id BIGINT PK, job_name TEXT UNIQUE NOT NULL, locked_at TIMESTAMPTZ); reconciliation_runs (id BIGINT PK, started_at TIMESTAMPTZ NOT NULL, ended_at TIMESTAMPTZ, status TEXT NOT NULL, total_issues INT DEFAULT 0); reconciliation_issues (id BIGINT PK, run_id BIGINT FK reconciliation_runs.id NOT NULL, check_name TEXT NOT NULL, entity_id BIGINT, expected_value TEXT, actual_value TEXT, created_at TIMESTAMPTZ DEFAULT now())",
+    "Create Alembic migration alembic/versions/0001_initial_schema.py using op.execute() for raw DDL. Include: CREATE SEQUENCE for each table's PK using BIGSERIAL, CREATE TABLE statements matching the Table definitions above, ADD CONSTRAINT for balance check (accounts WHERE NOT is_system balance >= 0), CREATE UNIQUE INDEX on idempotency_keys(user_id, key), CREATE INDEX on ledger_entries(account_id, created_at DESC, id DESC) for statement queries, CREATE INDEX on ledger_entries(transfer_id), CREATE INDEX on transfers(source_account_id), CREATE INDEX on transfers(destination_account_id), CREATE INDEX on transfers(created_at DESC, id DESC), CREATE INDEX on audit_logs(transfer_id)",
+    "In the same migration (or as a separate step in 0001), add the immutability trigger on ledger_entries: CREATE OR REPLACE FUNCTION ledger_entries_immutable() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'ledger_entries are immutable'; END; $$; CREATE TRIGGER prevent_ledger_mutation BEFORE UPDATE OR DELETE ON ledger_entries FOR EACH ROW EXECUTE FUNCTION ledger_entries_immutable();",
+    "Create Alembic migration alembic/versions/0002_seed_system_accounts.py that INSERTs the three system accounts into the accounts table: (name='Cash In', account_type='system', is_system=true, user_id=NULL, balance=0), (name='Cash Out', account_type='system', is_system=true, user_id=NULL, balance=0), (name='Fee Revenue', account_type='system', is_system=true, user_id=NULL, balance=0). Also INSERT one row per job into job_locks: ('reconciliation_job'), ('fraud_analysis_job').",
+    "Write docs/schema.md: (1) Noun list section — list every noun from requirements.md and state whether it became a table and why; (2) Cardinality decisions section — table listing each relationship pair with cardinality and foreign key placement reasoning; (3) ASCII ER diagram section showing all 11 tables with their primary/foreign keys and relationship lines."
+  ],
+  "acceptance_criteria": [
+    "`docker compose run --rm api alembic upgrade head` exits 0 and creates all 11 tables in an empty database",
+    "`docker compose run --rm api alembic downgrade base` then `alembic upgrade head` completes round-trip without error",
+    "SELECT count(*) FROM accounts WHERE is_system = true returns 3",
+    "SELECT count(*) FROM job_locks returns 2",
+    "Attempting UPDATE on ledger_entries raises an exception (trigger works)",
+    "Attempting INSERT into accounts (is_system=false) with balance = -1 raises a CHECK constraint violation",
+    "docs/schema.md exists and contains the noun list, cardinality table, and ASCII ER diagram"
+  ],
+  "verification": [
+    "docker compose up -d postgres",
+    "docker compose run --rm api alembic upgrade head",
+    "docker compose run --rm api python -c \"from app.database import engine; from sqlalchemy import text; conn = engine.connect(); print(conn.execute(text('SELECT count(*) FROM accounts WHERE is_system=true')).scalar())\"",
+    "docker compose run --rm api pytest tests/ -v -k 'schema' || echo 'no schema tests yet — migration smoke sufficient'"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

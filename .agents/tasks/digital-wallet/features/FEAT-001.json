@@ -1,0 +1,35 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Project scaffold: Docker Compose infrastructure, Python project config, FastAPI skeleton, Alembic setup. This feature produces a buildable, running (but empty) application with no business logic. All subsequent features depend on it.",
+  "status": "completed",
+  "steps": [
+    "Create requirements.txt with pinned versions: fastapi>=0.111, uvicorn[standard]>=0.29, sqlalchemy>=2.0, alembic>=1.13, asyncpg>=0.29, psycopg2-binary>=2.9, pydantic-settings>=2.2, apscheduler>=3.10, httpx>=0.27, pytest>=8.2, pytest-asyncio>=0.23, pytest-xdist>=3.5, python-dotenv>=1.0, openai>=1.30",
+    "Create Dockerfile: FROM python:3.11-slim, COPY requirements.txt, RUN pip install --no-cache-dir -r requirements.txt, COPY . /app, WORKDIR /app, default CMD uvicorn app.main:app --host 0.0.0.0 --port 8000",
+    "Create docker-compose.yml with three services: (1) postgres — image postgres:15-alpine, healthcheck 'pg_isready -U wallet', volume for data persistence, env POSTGRES_USER/PASSWORD/DB from env file; (2) api — build ., command uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload, depends_on postgres with condition service_healthy, env_file .env, ports 8000:8000; (3) worker — build ., command python -m app.jobs.worker, depends_on postgres with condition service_healthy, env_file .env",
+    "Create .env.example with all required vars: DATABASE_URL=postgresql://wallet:wallet@postgres:5432/wallet, OPENAI_API_KEY=sk-..., OPENROUTER_API_KEY=sk-or-..., LLM_PROVIDER=openrouter, SECRET_KEY=changeme, LOG_LEVEL=INFO",
+    "Create app/__init__.py (empty), app/config.py using pydantic-settings BaseSettings reading DATABASE_URL, OPENAI_API_KEY, OPENROUTER_API_KEY, LLM_PROVIDER (default 'openrouter'), LOG_LEVEL",
+    "Create app/database.py: create SQLAlchemy engine from settings.DATABASE_URL, sessionmaker, and a get_db() FastAPI dependency that yields a connection and handles commit/rollback",
+    "Create app/main.py: FastAPI app with title 'Digital Wallet API', include routers (stubs for now), global exception handler that returns {code, message, request_id} shape for all HTTPException and unhandled exceptions, X-Request-ID middleware that generates a UUID per request and attaches it to response headers and request state",
+    "Create alembic/alembic.ini pointing to DATABASE_URL from env, alembic/env.py that imports app.models.tables metadata and uses SQLAlchemy sync engine for migrations",
+    "Create app/models/__init__.py and app/models/tables.py with an empty MetaData() object (tables added in FEAT-002)",
+    "Create stub router files: app/routers/__init__.py, app/routers/users.py, app/routers/wallets.py, app/routers/transfers.py, app/routers/admin.py — each with an APIRouter and one placeholder route returning {status: ok}",
+    "Create app/services/__init__.py, app/jobs/__init__.py, app/jobs/worker.py (APScheduler BlockingScheduler that starts with no jobs — jobs added in later FEATs)",
+    "Create app/services/llm/__init__.py placeholder"
+  ],
+  "acceptance_criteria": [
+    "`docker compose build` exits 0 with no errors",
+    "`docker compose up -d postgres` starts and postgres healthcheck passes within 30 seconds",
+    "`docker compose up -d api` starts and GET http://localhost:8000/docs returns 200",
+    "Every response from stub routes includes an X-Request-ID header",
+    "`docker compose run --rm api python -c 'from app.config import settings; print(settings.LLM_PROVIDER)'` prints 'openrouter'"
+  ],
+  "verification": [
+    "docker compose build",
+    "docker compose up -d postgres && sleep 5 && docker compose up -d api",
+    "curl -s http://localhost:8000/docs | grep -q 'Digital Wallet' && echo OK",
+    "docker compose down"
+  ],
+  "blocked_reason": null,
+  "findings": "pydantic-settings BaseSettings requires extra='ignore' in Config to tolerate POSTGRES_USER/PASSWORD/DB vars present in .env (used by the postgres service). Added that to app/config.py. The docker-compose.yml 'version' key triggers a deprecation warning (non-fatal); future Docker Compose versions may drop it — remove the key when convenient. .env is committed for Docker Compose convenience; it contains only placeholder secrets."
+}

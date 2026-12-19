@@ -1,0 +1,36 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Milestones 2 & 3: transfer service with row-locks and double-entry ledger, all API endpoints, idempotency enforcement, error handling, pagination, isolation-level docs, stampede test, and idempotency tests. Depends on FEAT-002.",
+  "status": "pending",
+  "steps": [
+    "Implement app/services/idempotency.py with two functions: (1) check_or_create_key(conn, user_id, key, request_hash) -> (existing_row | None) — attempts INSERT INTO idempotency_keys returning the row; on UniqueViolation catches the exception and SELECTs the existing row; (2) save_response(conn, key_id, response_code, response_body) — UPDATE idempotency_keys SET status='completed', response_code=:code, response_body=:body WHERE id=:id. Document clearly that check_or_create_key must be called as the FIRST statement in the transfer transaction.",
+    "Implement app/services/transfer.py with a single execute_transfer(conn, source_account_id, dest_account_id, amount, transfer_type, note, idempotency_key_id) function. The function body must contain inline comments labelling each step: -- STEP 1: lock both account rows in ascending id order to prevent deadlocks, then the SELECT ... FROM accounts WHERE id IN (:src, :dst) ORDER BY id FOR UPDATE query; -- STEP 2: re-read balances and reject if source has insufficient funds (raise HTTPException 422); -- STEP 3: INSERT INTO transfers ...; -- STEP 4: INSERT two ledger_entries (debit on source, credit on destination), assert amounts balance; -- STEP 5: UPDATE accounts SET balance = balance - :amount WHERE id = :source; UPDATE accounts SET balance = balance + :amount WHERE id = :dest. For top-up: source is cash_in system account, destination is user wallet. For withdrawal: source is user wallet, destination is cash_out system account. System account balances may go negative (no check needed). Never use ORM for these queries — raw SQL via conn.execute(text(...)) only.",
+    "Add a FastAPI dependency check_idempotency_header(idempotency_key: str = Header(..., alias='Idempotency-Key')) that raises HTTP 400 if the header is absent.",
+    "Implement app/routers/users.py: POST /users (create user, return user JSON), POST /users/{id}/wallets (create wallet account for user, return account JSON), GET /users/{id}/wallets/{wallet_id}/balance (return {account_id, balance_paise, currency}), GET /users/{id}/wallets/{wallet_id}/statement (paginated: query params page and page_size defaulting to 1 and 20; ORDER BY created_at DESC, id DESC on ledger_entries; also support cursor params cursor_created_at and cursor_id for bonus cursor pagination; return {items: [...], total, page, page_size, next_cursor})",
+    "Implement app/routers/wallets.py: POST /wallets/{id}/topup (requires Idempotency-Key; calls execute_transfer with cash_in as source and wallet as dest), POST /wallets/{id}/withdraw (requires Idempotency-Key; calls execute_transfer with wallet as source and cash_out as dest)",
+    "Implement app/routers/transfers.py: POST /transfers (requires Idempotency-Key; peer transfer between two user wallets via execute_transfer), GET /transfers/{id} (return transfer with its ledger_entries)",
+    "Implement app/routers/admin.py: POST /admin/reconciliation/run (stub — calls reconciliation service, implemented in FEAT-004), POST /admin/transfers/{id}/release (stub — implemented in FEAT-005)",
+    "Add a global exception handler in app/main.py for RequestValidationError, HTTPException, and bare Exception — all return {code: str, message: str, request_id: str} shape. The request_id comes from request.state.request_id set by the X-Request-ID middleware.",
+    "Write tests/test_stampede.py: seed a user wallet with 500_00 paise (₹500), fire 100 concurrent POST /wallets/{id}/topup... wait — actually 100 concurrent POST /transfers withdrawing 10_00 paise each using pytest-asyncio and asyncio.gather, assert exactly 50 succeed (200) and 50 fail (422 insufficient funds), assert final balance == 0, assert total debits == total credits in ledger_entries. Wrap the whole test in a loop running it 20 times. Use unique Idempotency-Key per concurrent request.",
+    "Write tests/test_idempotency.py: (1) same_key_5_serial test — POST /transfers with same Idempotency-Key 5 times in a row, assert 1 transfer created and all 5 responses are identical; (2) same_key_10_parallel test — POST /transfers with same Idempotency-Key 10 times concurrently, assert exactly 1 transfer created; (3) same_key_different_amount test — POST /transfers with key K and amount 100, then same key K and amount 200, assert second returns 422 and no second transfer exists",
+    "Write docs/isolation.md with the two-session lab: Section A (READ COMMITTED — session A reads, session B updates and commits, session A reads again — show different values), Section B (REPEATABLE READ — same steps, session A sees same value both times), Section C (SERIALIZABLE — both sessions read and write, one gets serialization failure error), Section D (REPEATABLE READ with JOIN — show guarantee holds across joined tables). Format each section with the exact psql commands and expected output.",
+    "Add to README.md the isolation level justification section: explain why READ COMMITTED + SELECT ... FOR UPDATE is the chosen isolation level, compare with SERIALIZABLE (higher serialization failure rate under load, requires retry logic, 10-20% throughput reduction at high concurrency), and document that the fixed lock-ordering prevents deadlocks."
+  ],
+  "acceptance_criteria": [
+    "`docker compose run --rm api pytest tests/test_stampede.py -v` passes all 20 runs: exactly 50 of 100 concurrent transfers succeed, final balance is 0, total debits equal total credits",
+    "`docker compose run --rm api pytest tests/test_idempotency.py -v` passes all 3 acceptance tests",
+    "POST /wallets/{id}/topup without Idempotency-Key header returns HTTP 400 with {code, message, request_id}",
+    "POST /transfers with same key but different amount returns HTTP 422",
+    "GET /users/{id}/wallets/{wallet_id}/statement returns paginated results ordered by created_at DESC, id DESC",
+    "docs/isolation.md exists with all 4 sections and psql commands"
+  ],
+  "verification": [
+    "docker compose up -d",
+    "docker compose run --rm api alembic upgrade head",
+    "docker compose run --rm api pytest tests/test_stampede.py tests/test_idempotency.py -v",
+    "docker compose down"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

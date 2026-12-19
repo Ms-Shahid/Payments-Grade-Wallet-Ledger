@@ -1,0 +1,7 @@
+{
+  "task_id": "task-digital-wallet",
+  "task_description": "Build a complete digital wallet backend: Python 3.11 + FastAPI, PostgreSQL 15, double-entry ledger, row-lock concurrency, idempotency, nightly reconciliation, fraud rules, LLM-powered Q&A (OpenRouter primary / OpenAI secondary / mock for tests), Docker Compose for postgres + api + worker, full test suite.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004", "FEAT-005"],
+  "blocked_reason": null
+}

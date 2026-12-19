@@ -1,0 +1,33 @@
+{
+  "id": "FEAT-004",
+  "type": "feat",
+  "description": "Milestone 4: Nightly reconciliation job — 5 SQL checks in REPEATABLE READ, job_locks NOWAIT, reconciliation_runs/issues tables, APScheduler scheduling, manual trigger endpoint, and acceptance test. Depends on FEAT-003.",
+  "status": "pending",
+  "steps": [
+    "Implement app/services/reconciliation.py with a run_reconciliation(conn) function. It must: (1) acquire the job lock with SELECT * FROM job_locks WHERE job_name = 'reconciliation_job' FOR UPDATE NOWAIT — if lock acquisition fails, return immediately with status='skipped'; (2) set transaction isolation to REPEATABLE READ at the start (SET TRANSACTION ISOLATION LEVEL REPEATABLE READ); (3) INSERT a row into reconciliation_runs with status='running' and started_at=now(), capture the run_id; (4) run all 5 checks collecting issues; (5) UPDATE reconciliation_runs SET ended_at=now(), status='completed', total_issues=count WHERE id=:run_id; (6) return the run_id and issue count. Write each check as a named sub-function to keep the code readable.",
+    "Check 1 — global balance (check_name='global_balance'): SELECT SUM(CASE WHEN entry_type='debit' THEN amount ELSE 0 END) - SUM(CASE WHEN entry_type='credit' THEN amount ELSE 0 END) AS diff FROM ledger_entries. If diff != 0, insert one reconciliation_issues row with expected_value='0', actual_value=str(diff).",
+    "Check 2 — per-transfer balance (check_name='transfer_balance'): SELECT transfer_id, SUM(CASE WHEN entry_type='debit' THEN amount ELSE -amount END) AS net FROM ledger_entries GROUP BY transfer_id HAVING SUM(CASE WHEN entry_type='debit' THEN amount ELSE -amount END) != 0. Insert one reconciliation_issues row per unbalanced transfer_id.",
+    "Check 3 — stored vs computed balance (check_name='stored_balance'): SELECT a.id, a.balance AS stored, COALESCE(SUM(CASE WHEN le.entry_type='credit' THEN le.amount ELSE -le.amount END), 0) AS computed FROM accounts a LEFT JOIN ledger_entries le ON le.account_id = a.id GROUP BY a.id, a.balance HAVING a.balance != COALESCE(SUM(CASE WHEN le.entry_type='credit' THEN le.amount ELSE -le.amount END), 0). Insert one reconciliation_issues row per mismatched account.",
+    "Check 4 — no overdrafts (check_name='overdraft'): SELECT a.id, COALESCE(SUM(CASE WHEN le.entry_type='credit' THEN le.amount ELSE -le.amount END), 0) AS computed_balance FROM accounts a LEFT JOIN ledger_entries le ON le.account_id = a.id WHERE a.is_system = false GROUP BY a.id HAVING COALESCE(SUM(CASE WHEN le.entry_type='credit' THEN le.amount ELSE -le.amount END), 0) < 0. Insert one row per overdrafted account.",
+    "Check 5 — no orphans (check_name='orphan'): (a) SELECT t.id FROM transfers t LEFT JOIN ledger_entries le ON le.transfer_id = t.id WHERE le.id IS NULL — transfers with no ledger entries; (b) SELECT le.id FROM ledger_entries le LEFT JOIN transfers t ON t.id = le.transfer_id WHERE t.id IS NULL — ledger entries with no transfer. Insert one reconciliation_issues row per orphan.",
+    "Implement app/jobs/reconciliation_job.py: imports run_reconciliation, creates a database connection, calls run_reconciliation, logs result. Registers with APScheduler in app/jobs/worker.py as a cron job running at 02:00 UTC daily.",
+    "Wire POST /admin/reconciliation/run in app/routers/admin.py to call run_reconciliation synchronously in a new DB connection and return {run_id, total_issues, status}.",
+    "Write tests/test_reconciliation.py: (1) seed 10 000 transfers with balanced ledger entries via direct SQL inserts (do not use the API — too slow for 10k); (2) corrupt exactly 3 rows: UPDATE one ledger_entries row to change its amount, DELETE one ledger_entries credit row, UPDATE one accounts balance to a wrong value; (3) call POST /admin/reconciliation/run; (4) assert reconciliation_issues count == 3; (5) assert the 3 issues reference the specific entity IDs that were corrupted.",
+    "Add EXPLAIN ANALYZE notes to README.md for each of the 5 checks at 1 million ledger entries: note which checks can afford a full table scan (checks 1 and 2 — nightly, full scan acceptable), which require an index (check 3 needs index on ledger_entries.account_id; check 4 same; check 5 needs index on ledger_entries.transfer_id — all already created in FEAT-002 migration)."
+  ],
+  "acceptance_criteria": [
+    "`docker compose run --rm api pytest tests/test_reconciliation.py -v` passes: seeds 10k transfers, corrupts 3, job finds exactly 3 issues",
+    "POST /admin/reconciliation/run returns {run_id, total_issues, status} JSON",
+    "Second simultaneous call to run_reconciliation returns status='skipped' (job_locks NOWAIT works)",
+    "reconciliation_issues rows have correct check_name, entity_id, expected_value, actual_value for each of the 3 corruption types",
+    "README.md contains EXPLAIN ANALYZE notes section for all 5 reconciliation checks"
+  ],
+  "verification": [
+    "docker compose up -d",
+    "docker compose run --rm api alembic upgrade head",
+    "docker compose run --rm api pytest tests/test_reconciliation.py -v",
+    "docker compose down"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

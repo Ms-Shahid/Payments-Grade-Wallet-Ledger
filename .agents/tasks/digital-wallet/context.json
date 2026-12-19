@@ -1,0 +1,18 @@
+{
+  "project_type": "Greenfield Python/FastAPI REST API + PostgreSQL 15 + background worker (APScheduler), all in Docker Compose",
+  "language": "Python 3.11",
+  "build_system": "Docker Compose (services: postgres, api, worker). No separate Python build step — pip installs from requirements.txt inside the Docker image. Alembic manages DB migrations.",
+  "test_framework": "pytest + pytest-asyncio. Tests run inside the api container: `docker compose run --rm api pytest tests/ -v`. All money-critical tests require a live postgres container.",
+  "build_command": "docker compose build",
+  "test_command": "docker compose run --rm api pytest tests/ -v",
+  "verification_instructions": "1. `docker compose build` — must exit 0. 2. `docker compose up -d postgres` — postgres healthcheck must pass. 3. `docker compose run --rm api alembic upgrade head` — schema created from empty DB. 4. `docker compose run --rm api pytest tests/ -v` — all tests pass. 5. `docker compose run --rm api python scripts/seed.py` — seed completes without error.",
+  "snapshot_or_generated_files": null,
+  "environment_constraints": "Money stored as BIGINT in paise — never FLOAT/DOUBLE anywhere. All money-movement queries must be raw SQL (not ORM). SQLAlchemy used only for connection/session management. Idempotency key insert must be the FIRST statement inside the transfer transaction. Reconciliation checks must run in a single REPEATABLE READ transaction. Row locks must always be acquired in ascending account id order to prevent deadlocks.",
+  "contribution_requirements": "Every POST endpoint requires Idempotency-Key header (400 if absent). Error shape everywhere: {code, message, request_id}. LLM never writes SQL. Transfer notes treated as opaque data, not instructions.",
+  "key_patterns": "Raw SQL via SQLAlchemy connection.execute(text(...)). `SELECT ... FOR UPDATE` with ORDER BY id for lock ordering. Double-entry: every transfer writes >=2 ledger_entries where SUM(debit amounts) == SUM(credit amounts). Three system accounts (cash_in, cash_out, fee_revenue) have no user_id. Provider pattern for LLM: LLMProvider Protocol in interface.py, three implementations (openai_provider, openrouter_provider, mock_provider). APScheduler for cron jobs in worker service.",
+  "relevant_files": [
+    "requirements.md",
+    ".agents/tasks/digital-wallet/plan.md"
+  ],
+  "directory_structure": "app/ — FastAPI application (main.py, config.py, database.py, models/, routers/, services/, jobs/). alembic/ — DB migrations (versions/). docs/ — schema.md, isolation.md. scripts/ — seed.py. tests/ — pytest test files. docker-compose.yml, Dockerfile, .env.example, requirements.txt at repo root. All directories currently contain only .gitkeep placeholders — this is a greenfield project."
+}
