@@ -124,7 +124,7 @@ from sqlalchemy import text
 
 from app.database import engine
 
-BASE_URL = "http://api:8000"
+from tests.conftest import BASE_URL
 AMOUNT = 100  # paise
 
 

@@ -50,7 +50,7 @@ import uuid
 import httpx
 import pytest
 
-BASE_URL = "http://api:8000"
+from tests.conftest import BASE_URL
 
 
 # ---------------------------------------------------------------------------

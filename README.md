@@ -70,13 +70,12 @@ LLM provider (pluggable via LLM_PROVIDER env var)
 
 ```bash
 cp .env.example .env
-docker compose build
-docker compose up -d postgres
-docker compose run --rm api alembic upgrade head
-docker compose up -d
+docker compose up -d --build
 ```
 
-The API is available at http://localhost:8000.  Interactive docs at
+Compose waits for PostgreSQL, applies Alembic migrations, then starts the API
+and worker. The `migrate` service exiting with code 0 is expected.
+The API is available at http://localhost:8000. Interactive docs at
 http://localhost:8000/docs.
 
 ---
@@ -90,6 +89,13 @@ docker compose run --rm -e LLM_PROVIDER=mock api pytest tests/ -v
 # Specific test files
 docker compose run --rm -e LLM_PROVIDER=mock api pytest tests/test_fraud.py tests/test_llm.py -v
 ```
+
+The test session creates a uniquely named PostgreSQL database, migrates it,
+starts a temporary local API, and drops that database on exit. It requires a
+database role with `CREATEDB` permission; the Compose `wallet` role has it by
+default. Tests intentionally corrupt ledger data, so never point them at a
+production database. The one-off `compose run` command does not publish the
+API port. Use `docker compose up -d --build` to access localhost separately.
 
 ---
 
